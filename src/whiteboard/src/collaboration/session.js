@@ -442,7 +442,6 @@ export class CollaborationSession {
           // Rows are replayed over the snapshot on reload, so the full
           // snapshot is rewritten after uploads rather than per keystroke.
           await this.store.collaborationPut(row);
-          this.recoveryFailed = false;
         })
         .catch(() => {
           this.recoveryFailed = true;
@@ -610,20 +609,23 @@ export class CollaborationSession {
   // edits or showing others', so callers that go on regardless use this.
   async keepCopy() {
     try {
-      await this.cache();
-      return true;
+      return await this.cache();
     } catch {
       return false;
     }
   }
   async cache() {
+    const update = encode(this.shared.update());
+    if (this.localWrites) await this.queue;
+    if (this.recoveryFailed && this.pending.size) return false;
     await this.store.collaborationPut({
       id: `${this.scope}|snapshot`,
       scope: this.scope,
       kind: "snapshot",
-      update: encode(this.shared.update()),
+      update,
     });
     await this.forgetAssets();
+    return true;
   }
   // Images and files no longer on the board, such as replaced or deleted
   // ones and those of earlier versions looked at, are not stored on this
@@ -1015,6 +1017,7 @@ export class CollaborationSession {
             throw error;
           await this.recover(rows, error);
           sent = true;
+          break;
         }
         if (this.closed) return;
       }
@@ -1083,6 +1086,8 @@ export class CollaborationSession {
     // that copy cannot be written, the rows stay stored, so a reload still
     // has these edits and sends them again, which the worker takes as
     // nothing new; they are saved either way, so the upload moves on.
+    if (this.pending.size === rows.length && !this.pendingAssets.size)
+      this.recoveryFailed = false;
     const kept = await this.keepCopy();
     for (const row of rows) {
       if (kept) await this.store.collaborationDelete(row.id).catch(() => {});
