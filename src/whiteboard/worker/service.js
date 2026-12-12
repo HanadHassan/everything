@@ -859,10 +859,11 @@ export class BoardService {
     return entry.loading;
   }
   // Reads the log into a copy, from its checkpoint if it has no state yet.
-  async fill(room, meta, entry, started) {
+  async fill(room, meta, entry, started, whole = false) {
     let doc = null,
       since;
-    if (entry.state) since = entry.at - REFRESH_OVERLAP;
+    if (whole) since = entry.whole - LOG_OVERLAP;
+    else if (entry.state) since = entry.at - REFRESH_OVERLAP;
     else {
       const [checkpoint, signal] = await Promise.all([
         this.kv.get(`wb:${room}:cp`),
@@ -887,7 +888,7 @@ export class BoardService {
       records = [];
     let newest = 0;
     // A refresh reads about as many records as the one before it found.
-    const expect = doc ? Infinity : (entry.found ?? Infinity);
+    const expect = doc || whole ? Infinity : (entry.found ?? Infinity);
     for (const { key, value } of await this.logSince(
       room,
       since,
@@ -920,12 +921,19 @@ export class BoardService {
     entry.at = Math.max(entry.at || 0, started);
     entry.checked = Math.max(entry.checked || 0, started);
     entry.found = records.length;
+    if (doc || whole) entry.whole = started;
     for (const [key, value] of DOCS) {
       if (DOCS.size <= 20) break;
       DOCS.delete(key);
       if (value === entry) DOCS.set(key, value);
     }
-    if (await this.checkpointDue(room, entry, started))
+    const due = await this.checkpointDue(room, entry, started);
+    if (due && !doc && !whole)
+      return this.fill(room, meta, entry, this.now(), true).then(
+        () => ({ entry, rows: records.length }),
+        () => ({ entry, rows: records.length }),
+      );
+    if (due)
       // The copy holds the records just read and the edits saved through
       // this instance while they were read, so the checkpoint is stamped no
       // earlier than the newest of them: a version as of a moment before
